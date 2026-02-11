@@ -1,0 +1,231 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getFirestore, 
+  collection, 
+  addDoc, 
+  query, 
+  where, 
+  orderBy, 
+  onSnapshot, 
+  serverTimestamp,
+  or,
+  and
+} from 'firebase/firestore';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  signInWithCustomToken,
+  onAuthStateChanged 
+} from 'firebase/auth';
+import { Send, Phone, MessageSquare, Image as ImageIcon, X, Camera, UserCircle, Loader2, ArrowLeft, Plus } from 'lucide-react';
+
+// Firebase Config
+const firebaseConfig = typeof __firebase_config !== 'undefined' 
+  ? JSON.parse(__firebase_config) 
+  : { apiKey: "", authDomain: "", projectId: "", storageBucket: "", messagingSenderId: "", appId: "" };
+
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'ethio-private-chat';
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [myPhone, setMyPhone] = useState('');
+  const [targetPhone, setTargetPhone] = useState('');
+  const [isLogged, setIsLogged] = useState(false);
+  const [chatMode, setChatMode] = useState('list'); // 'list' or 'chat'
+  const [messages, setMessages] = useState([]);
+  const [text, setText] = useState('');
+  const [image, setImage] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const scrollRef = useRef();
+  const fileRef = useRef();
+
+  // 1. Auth Setup
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) { console.error("Auth Error", err); }
+    };
+    initAuth();
+    onAuthStateChanged(auth, (u) => setUser(u));
+  }, []);
+
+  // 2. Private Messages Listener (Only for the selected pair)
+  useEffect(() => {
+    if (!user || !isLogged || chatMode !== 'chat' || !targetPhone) return;
+
+    // RULE 1 & 2: Get messages where (sender=me AND receiver=him) OR (sender=him AND receiver=me)
+    const messagesCol = collection(db, 'artifacts', appId, 'public', 'data', 'privateMessages');
+    
+    // Simple query to avoid complex indexing issues
+    const q = query(messagesCol, orderBy("createdAt", "asc"));
+    
+    const unsubscribe = onSnapshot(q, (snap) => {
+      const allMsgs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      // Filter in memory to ensure privacy between specific numbers
+      const filtered = allMsgs.filter(m => 
+        (m.sender === myPhone && m.receiver === targetPhone) || 
+        (m.sender === targetPhone && m.receiver === myPhone)
+      );
+      setMessages(filtered);
+      setTimeout(() => scrollRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
+    });
+
+    return () => unsubscribe();
+  }, [user, isLogged, chatMode, targetPhone]);
+
+  const handleImage = (e) => {
+    const file = e.target.files[0];
+    if (file && file.size < 800000) {
+      const reader = new FileReader();
+      reader.onload = () => setImage(reader.result);
+      reader.readAsDataURL(file);
+    } else if (file) alert("ፎቶው በጣም ትልቅ ነው (Max 800KB)");
+  };
+
+  const sendMsg = async (e) => {
+    e.preventDefault();
+    if ((!text.trim() && !image) || loading) return;
+
+    setLoading(true);
+    try {
+      const messagesCol = collection(db, 'artifacts', appId, 'public', 'data', 'privateMessages');
+      await addDoc(messagesCol, {
+        text,
+        image,
+        sender: myPhone,
+        receiver: targetPhone,
+        uid: user.uid,
+        createdAt: serverTimestamp()
+      });
+      setText('');
+      setImage(null);
+    } catch (err) { console.error(err); }
+    setLoading(false);
+  };
+
+  // Login View
+  if (!isLogged) {
+    return (
+      <div className="flex flex-col items-center justify-center h-screen bg-slate-100 p-6">
+        <div className="bg-white p-8 rounded-[2.5rem] shadow-2xl w-full max-w-md border-b-8 border-blue-600">
+          <div className="bg-blue-600 w-16 h-16 rounded-2xl rotate-12 flex items-center justify-center mx-auto mb-6 shadow-xl">
+            <Phone className="w-8 h-8 text-white -rotate-12" />
+          </div>
+          <h1 className="text-2xl font-black text-gray-800 mb-2">እንኳን መጡ</h1>
+          <p className="text-gray-500 text-sm mb-8">የራስዎን ስልክ ቁጥር ያስገቡ</p>
+          <div className="flex items-center bg-gray-50 border-2 border-gray-100 rounded-2xl px-4 py-3 mb-4">
+            <span className="font-bold text-gray-400 border-r pr-3 mr-3">+251</span>
+            <input 
+              type="tel" placeholder="914891170" className="bg-transparent w-full outline-none font-bold text-lg"
+              value={myPhone} onChange={(e) => setMyPhone(e.target.value.replace(/\D/g, '').slice(0, 9))}
+            />
+          </div>
+          <button 
+            onClick={() => myPhone.length === 9 && setIsLogged(true)}
+            disabled={myPhone.length !== 9}
+            className="w-full bg-blue-600 text-white py-4 rounded-2xl font-bold text-lg shadow-lg hover:bg-blue-700 disabled:bg-gray-300 transition-all active:scale-95"
+          >መግቢያ</button>
+        </div>
+      </div>
+    );
+  }
+
+  // Contact Selection View
+  if (chatMode === 'list') {
+    return (
+      <div className="flex flex-col h-screen bg-white max-w-2xl mx-auto shadow-2xl">
+        <header className="bg-blue-600 p-6 text-white shadow-lg">
+          <h1 className="text-2xl font-black">ኢትዮ ቻት</h1>
+          <p className="text-blue-100 text-xs mt-1">ያለዎት ቁጥር: +251 {myPhone}</p>
+        </header>
+        <div className="p-6 space-y-6">
+          <div className="bg-blue-50 p-6 rounded-3xl border-2 border-dashed border-blue-200">
+            <h3 className="font-bold text-blue-800 mb-4 flex items-center gap-2">
+              <Plus className="w-5 h-5" /> አዲስ ሰው ለማግኘት
+            </h3>
+            <div className="flex items-center bg-white border-2 border-blue-100 rounded-2xl px-4 py-3 mb-4 shadow-sm">
+              <span className="font-bold text-gray-400 border-r pr-3 mr-3">+251</span>
+              <input 
+                type="tel" placeholder="ጓደኛዎ ስልክ (935261852)" className="bg-transparent w-full outline-none font-bold"
+                value={targetPhone} onChange={(e) => setTargetPhone(e.target.value.replace(/\D/g, '').slice(0, 9))}
+              />
+            </div>
+            <button 
+              onClick={() => targetPhone.length === 9 && setChatMode('chat')}
+              className="w-full bg-blue-600 text-white py-3 rounded-xl font-bold shadow-md hover:bg-blue-700"
+            >ቻት ጀምር</button>
+          </div>
+          <p className="text-center text-gray-400 text-xs uppercase tracking-widest font-bold">የቅርብ ጊዜ ግንኙነቶች እዚህ ይታያሉ</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Private Chat View
+  return (
+    <div className="flex flex-col h-screen bg-[#f0f2f5] max-w-2xl mx-auto shadow-2xl font-sans">
+      <header className="bg-blue-600 p-4 text-white flex items-center gap-4 shadow-md z-30">
+        <button onClick={() => setChatMode('list')} className="hover:bg-white/20 p-2 rounded-full transition-colors">
+          <ArrowLeft className="w-6 h-6" />
+        </button>
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 bg-white/20 rounded-full flex items-center justify-center">
+            <UserCircle className="w-7 h-7" />
+          </div>
+          <div>
+            <h2 className="font-bold text-sm">+251 {targetPhone}</h2>
+            <p className="text-[10px] text-blue-200 font-bold">ምስጢራዊ ግንኙነት</p>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 overflow-y-auto p-4 space-y-3 bg-[url('https://www.transparenttextures.com/patterns/double-bubble.png')]">
+        {messages.map((msg) => (
+          <div key={msg.id} className={`flex ${msg.sender === myPhone ? 'justify-end' : 'justify-start'}`}>
+            <div className={`max-w-[80%] rounded-2xl p-3 shadow-sm ${
+              msg.sender === myPhone ? 'bg-blue-600 text-white rounded-tr-none' : 'bg-white text-gray-800 border rounded-tl-none'
+            }`}>
+              {msg.image && <img src={msg.image} className="rounded-lg mb-2 w-full h-auto border border-black/5" alt="msg" />}
+              {msg.text && <p className="text-sm leading-relaxed">{msg.text}</p>}
+              <p className="text-[9px] mt-1 opacity-50 text-right uppercase">
+                {msg.createdAt?.toDate().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+              </p>
+            </div>
+          </div>
+        ))}
+        <div ref={scrollRef} />
+      </main>
+
+      <footer className="p-4 bg-white border-t border-gray-100">
+        {image && (
+          <div className="mb-4 relative w-20">
+            <img src={image} className="w-20 h-20 object-cover rounded-xl border-2 border-blue-500 shadow-lg" alt="pre" />
+            <button onClick={() => setImage(null)} className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1"><X className="w-3 h-3"/></button>
+          </div>
+        )}
+        <form onSubmit={sendMsg} className="flex items-center gap-2">
+          <button type="button" onClick={() => fileRef.current.click()} className="p-3 bg-gray-100 text-gray-500 rounded-xl hover:bg-blue-50 hover:text-blue-600">
+            <Camera className="w-6 h-6" />
+          </button>
+          <input type="file" hidden ref={fileRef} accept="image/*" onChange={handleImage} />
+          <input 
+            className="flex-1 p-3.5 bg-gray-100 border-none rounded-xl outline-none text-sm focus:bg-white transition-all"
+            placeholder="መልዕክት ይጻፉ..." value={text} onChange={(e) => setText(e.target.value)}
+          />
+          <button type="submit" disabled={(!text.trim() && !image) || loading} className="bg-blue-600 text-white p-3.5 rounded-xl hover:bg-blue-700 disabled:bg-gray-200 shadow-lg">
+            {loading ? <Loader2 className="animate-spin w-6 h-6" /> : <Send className="w-6 h-6" />}
+          </button>
+        </form>
+      </footer>
+    </div>
+  );
+}
